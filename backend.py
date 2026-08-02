@@ -5,7 +5,7 @@ import tempfile
 from typing import List
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 import fitz  # PyMuPDF
 from pdf2docx import Converter
 from pypdf import PdfWriter
@@ -30,8 +30,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Inicializar RapidOCR una sola vez para optimizar rendimiento en memoria
-ocr_engine = RapidOCR()
+# Variable global para el motor OCR (Lazy Loading para evitar OOM al arrancar)
+_ocr_engine = None
+
+def get_ocr_engine():
+    global _ocr_engine
+    if _ocr_engine is None:
+        _ocr_engine = RapidOCR()
+    return _ocr_engine
 
 
 def limpiar_directorio_temporal(temp_dir: str):
@@ -41,7 +47,7 @@ def limpiar_directorio_temporal(temp_dir: str):
 
 
 # ==========================================
-# 1. ENDPOINT: OCR MEJORADO (Optimizado de Memoria)
+# 1. ENDPOINT: OCR CON FILTRO INTELIGENTE (Ahorro de RAM)
 # ==========================================
 @app.post("/api/ocr")
 async def procesar_ocr(file: UploadFile = File(...)):
@@ -53,11 +59,30 @@ async def procesar_ocr(file: UploadFile = File(...)):
             shutil.copyfileobj(file.file, buffer)
 
         doc = fitz.open(input_path)
+        
+        # PASO 1: Verificar si el PDF ya tiene texto nativo incrustado
+        # Esto evita cargar el modelo de IA y ahorra memoria RAM en Render
+        tiene_texto_nativo = False
+        texto_nativo_total = []
+        
+        for i, page in enumerate(doc):
+            txt = page.get_text().strip()
+            if len(txt) > 30:  # Si la página contiene texto legible nativo
+                tiene_texto_nativo = True
+                if len(doc) > 1:
+                    texto_nativo_total.append(f"--- Página {i + 1} ---")
+                texto_nativo_total.append(txt)
+
+        if tiene_texto_nativo:
+            doc.close()
+            return {"success": True, "text": "\n\n".join(texto_nativo_total)}
+
+        # PASO 2: Si el PDF es una imagen escaneada pura, usamos RapidOCR de forma perezosa
         texto_acumulado = []
+        ocr_engine = get_ocr_engine() 
 
         for i, page in enumerate(doc):
-            # DPI reducido a 150 para optimizar el consumo de RAM en Render (OOM Fix)
-            pix = page.get_pixmap(dpi=150)
+            pix = page.get_pixmap(dpi=150)  # DPI seguro para 512MB RAM
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
             img_np = np.array(img)
 
@@ -77,12 +102,10 @@ async def procesar_ocr(file: UploadFile = File(...)):
                 text = text.strip()
                 x_coords = [pt[0] for pt in box]
                 y_coords = [pt[1] for pt in box]
-                x_min, x_max = min(x_coords), max(x_coords)
-                y_min, y_max = min(y_coords), max(y_coords)
                 
                 lineas_validas.append({
-                    'y': y_min,
-                    'x': x_min,
+                    'y': min(y_coords),
+                    'x': min(x_coords),
                     'text': text
                 })
 
@@ -227,5 +250,5 @@ async def pdf_a_word(background_tasks: BackgroundTasks, file: UploadFile = File(
 
 if __name__ == "__main__":
     import uvicorn
-
-    uvicorn.run("backend:app", host="0.0.0.0", port=8000, reload=True)
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("backend:app", host="0.0.0.0", port=port)
