@@ -1,3 +1,4 @@
+import gc
 import os
 import shutil
 import tempfile
@@ -34,12 +35,13 @@ ocr_engine = RapidOCR()
 
 
 def limpiar_directorio_temporal(temp_dir: str):
-    """Función de fondo para eliminar la carpeta temporal de manera segura."""
+    """Función de fondo para eliminar la carpeta temporal de manera segura y liberar memoria."""
     shutil.rmtree(temp_dir, ignore_errors=True)
+    gc.collect()
 
 
 # ==========================================
-# 1. ENDPOINT: OCR MEJORADO (Ordenamiento y Limpieza)
+# 1. ENDPOINT: OCR MEJORADO (Optimizado de Memoria)
 # ==========================================
 @app.post("/api/ocr")
 async def procesar_ocr(file: UploadFile = File(...)):
@@ -54,7 +56,8 @@ async def procesar_ocr(file: UploadFile = File(...)):
         texto_acumulado = []
 
         for i, page in enumerate(doc):
-            pix = page.get_pixmap(dpi=200)
+            # DPI reducido a 150 para optimizar el consumo de RAM en Render (OOM Fix)
+            pix = page.get_pixmap(dpi=150)
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
             img_np = np.array(img)
 
@@ -96,8 +99,8 @@ async def procesar_ocr(file: UploadFile = File(...)):
             status_code=500, detail=f"Error ejecutando OCR: {str(e)}"
         )
     finally:
-        # Como este devuelve JSON y no un FileResponse, podemos limpiarlo aquí mismo de forma segura.
         shutil.rmtree(temp_dir, ignore_errors=True)
+        gc.collect()
 
 
 # ==========================================
@@ -119,7 +122,6 @@ async def unir_pdfs(background_tasks: BackgroundTasks, files: List[UploadFile] =
         merger.write(output_path)
         merger.close()
 
-        # Programar la limpieza automática del directorio temporal tras enviar la respuesta
         background_tasks.add_task(limpiar_directorio_temporal, temp_dir)
 
         return FileResponse(
@@ -129,6 +131,7 @@ async def unir_pdfs(background_tasks: BackgroundTasks, files: List[UploadFile] =
         )
     except Exception as e:
         shutil.rmtree(temp_dir, ignore_errors=True)
+        gc.collect()
         raise HTTPException(
             status_code=500, detail=f"Error al unir PDFs: {str(e)}"
         )
@@ -184,6 +187,7 @@ async def comprimir_pdf(
         )
     except Exception as e:
         shutil.rmtree(temp_dir, ignore_errors=True)
+        gc.collect()
         raise HTTPException(
             status_code=500, detail=f"Error al comprimir PDF: {str(e)}"
         )
@@ -215,6 +219,7 @@ async def pdf_a_word(background_tasks: BackgroundTasks, file: UploadFile = File(
         )
     except Exception as e:
         shutil.rmtree(temp_dir, ignore_errors=True)
+        gc.collect()
         raise HTTPException(
             status_code=500, detail=f"Error al convertir a Word: {str(e)}"
         )
