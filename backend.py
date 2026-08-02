@@ -16,6 +16,8 @@ app = FastAPI(
     title="PDF Tool API Backend",
     description="API completa para procesamiento de PDFs (OCR, Unión, Compresión y Conversión)",
     version="1.0",
+    docs_url=None,
+    redoc_url=None,
 )
 
 # Configurar CORS para permitir peticiones desde Flutter Web y otros clientes
